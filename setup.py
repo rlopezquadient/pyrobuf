@@ -3,7 +3,9 @@ from distutils.dir_util import remove_tree
 from distutils import log
 
 from setuptools import setup, find_packages, Distribution
+from setuptools.command.build_py import build_py as _build_py
 from setuptools.command.build_ext import build_ext as _build_ext
+from setuptools.command.sdist import sdist as _sdist
 
 import os
 import os.path
@@ -68,6 +70,7 @@ class PyrobufDistribution(Distribution):
 
     def __init__(self, attrs=None):
         super().__init__(attrs)
+        self._pyrobuf_builtins_rendered = False
         self._pyrobuf_builtins_added = False
 
     def has_ext_modules(self):
@@ -80,6 +83,7 @@ class PyrobufDistribution(Distribution):
         if not self.ext_modules:
             self.ext_modules = []
 
+        self.render_pyrobuf_builtins()
         builtin_ext_modules = self.pyrobufize_builtins()
         for ext in builtin_ext_modules:
             if not hasattr(ext, '_needs_stub'):
@@ -88,9 +92,11 @@ class PyrobufDistribution(Distribution):
         self.ext_modules.extend(builtin_ext_modules)
         self._pyrobuf_builtins_added = True
 
-    def pyrobufize_builtins(self):
+    def render_pyrobuf_builtins(self):
+        if self._pyrobuf_builtins_rendered:
+            return
+
         from jinja2 import Environment, PackageLoader
-        from Cython.Build import cythonize
         env = Environment(loader=PackageLoader('pyrobuf.protobuf', 'templates'))
 
         dry_run = getattr(self, 'dry_run', False)
@@ -149,8 +155,27 @@ class PyrobufDistribution(Distribution):
             defs.write('\n'.join('DEF PYROBUF_UNAME_%s = "%s"' % (k, v) for k, v in uname))
             defs.write('\n')
 
+        self._pyrobuf_builtins_rendered = True
+
+    def pyrobufize_builtins(self):
+        from Cython.Build import cythonize
+
         return cythonize(['pyrobuf/src/*.pyx'],
                          include_path=['pyrobuf/src'])
+
+
+class build_py(_build_py):
+
+    def run(self):
+        self.distribution.render_pyrobuf_builtins()
+        _build_py.run(self)
+
+
+class sdist(_sdist):
+
+    def run(self):
+        self.distribution.render_pyrobuf_builtins()
+        _sdist.run(self)
 
 
 class build_ext(_build_ext):
@@ -167,7 +192,7 @@ setup(
     version=VERSION,
     packages=find_packages(),
     include_package_data=True,
-    cmdclass={'build_ext': build_ext, 'clean': clean},
+    cmdclass={'build_py': build_py, 'build_ext': build_ext, 'clean': clean, 'sdist': sdist},
     entry_points={
         'console_scripts': ['pyrobuf = pyrobuf.__main__:main'],
         'distutils.setup_keywords': [
