@@ -3,6 +3,7 @@ from distutils.dir_util import remove_tree
 from distutils import log
 
 from setuptools import setup, find_packages, Distribution
+from setuptools.command.build_ext import build_ext as _build_ext
 
 import os
 import os.path
@@ -65,17 +66,34 @@ class clean(_clean):
 
 class PyrobufDistribution(Distribution):
 
-    def run_commands(self):
-        # By now the setup_requires deps have been fetched.
+    def __init__(self, attrs=None):
+        super().__init__(attrs)
+        self._pyrobuf_builtins_added = False
+
+    def has_ext_modules(self):
+        return True
+
+    def ensure_pyrobuf_builtins(self):
+        if self._pyrobuf_builtins_added:
+            return
+
         if not self.ext_modules:
-            self.ext_modules = list()
-        self.ext_modules.extend(self.pyrobufize_builtins())
-        Distribution.run_commands(self)
+            self.ext_modules = []
+
+        builtin_ext_modules = self.pyrobufize_builtins()
+        for ext in builtin_ext_modules:
+            if not hasattr(ext, '_needs_stub'):
+                ext._needs_stub = False
+
+        self.ext_modules.extend(builtin_ext_modules)
+        self._pyrobuf_builtins_added = True
 
     def pyrobufize_builtins(self):
         from jinja2 import Environment, PackageLoader
         from Cython.Build import cythonize
         env = Environment(loader=PackageLoader('pyrobuf.protobuf', 'templates'))
+
+        dry_run = getattr(self, 'dry_run', False)
 
         templ_pyx = env.get_template('pyrobuf_list_pyx.tmpl')
         templ_pxd = env.get_template('pyrobuf_list_pxd.tmpl')
@@ -106,7 +124,7 @@ class PyrobufDistribution(Distribution):
         # Even if PYROBUF_LIST_PYX and PYROBUF_LIST_PXD already exist they should be re-built because
         # we don't know whether they were built using *this* version of Python.
         path = os.path.join(HERE, 'pyrobuf', 'src', PYROBUF_LIST_PYX)
-        if not self.dry_run:
+        if not dry_run:
             with open(path, 'w') as fp:
                 fp.write(templ_pyx.render(
                     {'def': listdict, 'version_major': sys.version_info.major, 'format_map': format_map}
@@ -115,7 +133,7 @@ class PyrobufDistribution(Distribution):
             log.info("rendering '%s' from '%s'" % (PYROBUF_LIST_PYX, templ_pyx.filename))
 
         path = os.path.join(HERE, 'pyrobuf', 'src', PYROBUF_LIST_PXD)
-        if not self.dry_run:
+        if not dry_run:
             with open(path, 'w') as fp:
                 fp.write(templ_pxd.render(
                     {'def': listdict, 'version_major': sys.version_info.major, 'format_map': format_map}
@@ -135,13 +153,21 @@ class PyrobufDistribution(Distribution):
                          include_path=['pyrobuf/src'])
 
 
+class build_ext(_build_ext):
+
+    def run(self):
+        self.distribution.ensure_pyrobuf_builtins()
+        self.extensions = self.distribution.ext_modules
+        _build_ext.run(self)
+
+
 setup(
     distclass=PyrobufDistribution,
     name="pyrobuf",
     version=VERSION,
     packages=find_packages(),
     include_package_data=True,
-    cmdclass={'clean': clean},
+    cmdclass={'build_ext': build_ext, 'clean': clean},
     entry_points={
         'console_scripts': ['pyrobuf = pyrobuf.__main__:main'],
         'distutils.setup_keywords': [
